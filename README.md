@@ -459,6 +459,7 @@ DELETE /books/{id}                  → elimina libro
 
 GET  /isbn/{code}                   → lookup metadati ISBN (autenticato)
 POST /isbn/{code}/import            → importa libro da ISBN
+POST /books/{id}/cover              → cerca e salva la copertina di un libro
 
 GET    /books/{id}/loans            → storico prestiti libro
 

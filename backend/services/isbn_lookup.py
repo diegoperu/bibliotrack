@@ -6,13 +6,13 @@ from typing import Awaitable, Callable, Optional
 import httpx
 
 from config import settings
+from services.cover_download import find_cover
 from services.sbn_client import lookup_sbn
 
 logger = logging.getLogger("bibliotrack.isbn")
 
 OPENLIBRARY_API    = "https://openlibrary.org/api/books"
 OPENLIBRARY_SEARCH = "https://openlibrary.org/search.json"
-OPENLIBRARY_COVER  = "https://covers.openlibrary.org/b/isbn/{isbn}-L.jpg"
 GOOGLE_BOOKS_API   = "https://www.googleapis.com/books/v1/volumes"
 # SBN perde sporadicamente una connessione: meglio rinunciare presto e ritentare
 TIMEOUT = httpx.Timeout(12.0, connect=4.0)
@@ -183,33 +183,25 @@ async def _lookup_google_books(isbn: str, client: httpx.AsyncClient) -> Optional
     return None
 
 
-async def _openlibrary_cover(isbn: str, client: httpx.AsyncClient) -> Optional[str]:
-    """URL della copertina solo se esiste davvero (default=false → 404 invece di un GIF vuoto)."""
-    url = OPENLIBRARY_COVER.format(isbn=isbn)
-    resp = await client.get(url, params={"default": "false"})
-    if resp.status_code == 404:
-        return None
-    resp.raise_for_status()
-    return url
-
-
-async def _complete_sbn_result(result: dict, client: httpx.AsyncClient) -> dict:
-    """Aggiunge ciò che SBN non fornisce (trama, copertina). Un errore qui non fa fallire la ricerca."""
-    isbn = result["isbn"]
-    completed = dict(result)
+async def _complete_with_google(result: dict, client: httpx.AsyncClient) -> dict:
+    """Aggiunge ciò che SBN non fornisce (trama, copertina) senza sovrascrivere i suoi dati."""
     try:
-        completed["cover_url"] = await _openlibrary_cover(isbn, client)
+        extra = await _lookup_google_books(result["isbn"], client) or {}
     except Exception as exc:
-        logger.warning("isbn_lookup cover check error isbn=%s: %s", isbn, exc)
+        logger.warning("isbn_lookup google_books enrichment error isbn=%s: %s", result["isbn"], exc)
+        return result
+    fields = ("description", "cover_url", "pages", "language", "genre")
+    return {**result, **{f: result[f] or extra.get(f) for f in fields}}
 
-    if settings.google_books_enabled:
-        try:
-            extra = await _lookup_google_books(isbn, client) or {}
-            for field in ("description", "cover_url", "pages", "language", "genre"):
-                completed[field] = completed[field] or extra.get(field)
-        except Exception as exc:
-            logger.warning("isbn_lookup google_books enrichment error isbn=%s: %s", isbn, exc)
-    return completed
+
+async def _complete_result(result: dict, client: httpx.AsyncClient) -> dict:
+    """Completa i campi mancanti. Un errore qui non fa fallire la ricerca."""
+    if not result.get("cover_url"):
+        cover = await find_cover(result["isbn"], client)
+        result = {**result, "cover_url": cover.url if cover else None}
+    if result["source"] == "sbn" and settings.google_books_enabled:
+        result = await _complete_with_google(result, client)
+    return result
 
 
 Source = tuple[str, Callable[[str, httpx.AsyncClient], Awaitable[Optional[dict]]]]
@@ -248,8 +240,7 @@ async def lookup_isbn(isbn: str) -> Optional[dict]:
                                name, isbn, type(exc).__name__, exc)
                 continue
             if result:
-                if name == "sbn":
-                    result = await _complete_sbn_result(result, client)
+                result = await _complete_result(result, client)
                 logger.info("isbn_lookup success source=%s isbn=%s title=%r elapsed=%.2fs",
                             name, isbn, result.get("title"), time.monotonic() - t0)
                 return result

@@ -87,6 +87,8 @@ export default function BookDetail() {
   const [savingNotes, setSavingNotes] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(false)
   const [toast, setToast]           = useState('')
+  const [brokenCover, setBrokenCover] = useState(null) // cover_path che non si carica
+  const [fetchingCover, setFetchingCover] = useState(false)
   const [loanModal, setLoanModal]   = useState(false)
   const [loanHistory, setLoanHistory] = useState([])
   const [returningLoan, setReturningLoan] = useState(false)
@@ -119,6 +121,20 @@ export default function BookDetail() {
       setBook(data)
     } catch {
       showToast('Salvataggio fallito')
+    }
+  }
+
+  const fetchCover = async () => {
+    setFetchingCover(true)
+    try {
+      const { data } = await client.post(`/books/${id}/cover`)
+      // La risposta non include active_loan: va conservato quello già caricato
+      setBook((prev) => ({ ...prev, ...data }))
+      setBrokenCover(null)
+    } catch (e) {
+      showToast(e.response?.data?.detail || 'Ricerca copertina fallita')
+    } finally {
+      setFetchingCover(false)
     }
   }
 
@@ -201,7 +217,7 @@ export default function BookDetail() {
     )
   }
 
-  const coverUrl = getCoverUrl(book.cover_path)
+  const coverUrl = brokenCover === book.cover_path ? null : getCoverUrl(book.cover_path)
   const status = BOOK_STATUS[book.status]
 
   return (
@@ -233,7 +249,14 @@ export default function BookDetail() {
                 style={{ width: '110px', aspectRatio: '2/3', backgroundColor: 'var(--bg-tertiary)' }}
               >
                 {coverUrl ? (
-                  <img src={coverUrl} alt={book.title} className="w-full h-full object-cover" />
+                  <img
+                    src={coverUrl}
+                    alt={book.title}
+                    className="w-full h-full object-cover"
+                    onError={() => setBrokenCover(book.cover_path)}
+                    // Open Library risponde con un GIF 1x1 quando la copertina manca
+                    onLoad={(e) => { if (e.currentTarget.naturalWidth <= 1) setBrokenCover(book.cover_path) }}
+                  />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center" style={{ opacity: 0.2 }}>
                     <span className="text-5xl">📖</span>
@@ -276,6 +299,11 @@ export default function BookDetail() {
                 {/* Actions */}
                 <div className="flex flex-wrap gap-2">
                   <button className="btn-secondary text-sm" onClick={startEdit}>✏️ Modifica</button>
+                  {!coverUrl && book.isbn && (
+                    <button className="btn-secondary text-sm" onClick={fetchCover} disabled={fetchingCover}>
+                      {fetchingCover ? 'Ricerca…' : '🖼️ Cerca copertina'}
+                    </button>
+                  )}
                   {!deleteConfirm ? (
                     <button
                       className="btn-secondary text-sm"

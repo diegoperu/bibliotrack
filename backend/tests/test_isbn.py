@@ -6,6 +6,8 @@ from config import Settings, settings
 
 # --- helpers ---
 
+JPEG = b"\xff\xd8\xff" + b"x" * 5000
+
 OPEN_LIBRARY_DATA = {
     "ISBN:9788845268038": {
         "title": "Il nome della rosa",
@@ -73,7 +75,7 @@ GOOGLE_KEY = "test-key-0123456789abcdef"
 
 
 class _MockResp:
-    def __init__(self, json_data=None, status_code=200, content=b"x" * 2000):
+    def __init__(self, json_data=None, status_code=200, content=JPEG):
         self._json = json_data or {}
         self.status_code = status_code
         self.content = content
@@ -289,6 +291,72 @@ async def test_not_found_without_google_key_is_a_plain_miss():
     assert not mock.called("googleapis.com")
 
 
+# --- fonti copertina ---
+
+GOOGLE_PLACEHOLDER = JPEG[:1301]
+
+
+async def _find_cover(isbn, url_map, **kwargs):
+    from services.cover_download import find_cover
+    mock = _MockClient(url_map)
+    return await find_cover(isbn, mock, **kwargs), mock
+
+
+@pytest.mark.parametrize("isbn, expected", [
+    ("9788842937883", "8842937886"),
+    ("9780441172719", "0441172717"),
+    ("9780804429573", "080442957X"),
+    ("8842937886", "8842937886"),
+    ("9791259678874", None),
+])
+def test_isbn13_to_isbn10(isbn, expected):
+    from services.cover_download import isbn13_to_isbn10
+    assert isbn13_to_isbn10(isbn) == expected
+
+
+async def test_cover_sources_order():
+    _, mock = await _find_cover("9788842937883", {}, extra_url="https://extra.example/c.jpg")
+    hosts = [httpx.URL(url).host for url, _ in mock.calls]
+    assert hosts == ["covers.openlibrary.org", "extra.example",
+                     "images-na.ssl-images-amazon.com", "books.google.com"]
+
+
+async def test_cover_979_skips_amazon_and_uses_google():
+    cover, mock = await _find_cover(SBN_ISBN, {"books.google.com": _MockResp()})
+    assert not mock.called("amazon")
+    assert cover.url.startswith("https://books.google.com/")
+
+
+async def test_cover_source_error_moves_to_next():
+    cover, _ = await _find_cover("9788842937883", {
+        "covers.openlibrary.org": httpx.ConnectTimeout("t"), "amazon": _MockResp(),
+    })
+    assert "8842937886" in cover.url
+
+
+@pytest.mark.parametrize("content", [
+    GOOGLE_PLACEHOLDER,                      # segnaposto Google
+    b"<html>" + b"x" * 5000,                 # pagina di errore con status 200
+    JPEG + b"x" * (10 * 1024 * 1024),        # oltre il limite
+    b"",
+], ids=["google-placeholder", "html", "too-big", "empty"])
+async def test_cover_invalid_content_rejected(content):
+    cover, _ = await _find_cover(SBN_ISBN, {"books.google.com": _MockResp(content=content)})
+    assert cover is None
+
+
+async def test_google_placeholder_rejected_even_as_extra_url():
+    from services.cover_download import GOOGLE_COVER
+    cover, _ = await _find_cover(SBN_ISBN, {"books.google.com": _MockResp(content=GOOGLE_PLACEHOLDER)},
+                                 extra_url=GOOGLE_COVER.format(isbn=SBN_ISBN))
+    assert cover is None
+
+
+async def test_cover_retail_sources_can_be_disabled():
+    _, mock = await _find_cover("9788842937883", {}, retail_sources=False)
+    assert len(mock.calls) == 1
+
+
 # --- fonti in errore vs libro non trovato ---
 
 OL_EMPTY = {
@@ -414,7 +482,7 @@ def test_is_italian_isbn():
 async def test_download_cover(tmp_path):
     from services.cover_download import download_cover
 
-    big_content = b"\xff\xd8\xff" + b"x" * 2000
+    big_content = JPEG
 
     mock = _MockClient({"covers.openlibrary.org": _MockResp(content=big_content, status_code=200)})
     with patch("httpx.AsyncClient", return_value=mock):
@@ -428,7 +496,7 @@ async def test_download_cover_too_small_uses_fallback(tmp_path):
     from services.cover_download import download_cover
 
     small = b"x" * 100
-    big   = b"x" * 2000
+    big   = JPEG
     call_count = 0
 
     class SequentialMock:
@@ -485,7 +553,7 @@ def test_get_isbn_not_found(client, auth_headers):
 
 def test_import_isbn_endpoint(client, auth_headers):
     ol_mock    = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    cover_mock = _MockClient({"covers.openlibrary.org": _MockResp(content=b"x" * 2000)})
+    cover_mock = _MockClient({"covers.openlibrary.org": _MockResp(content=JPEG)})
 
     with patch("httpx.AsyncClient", side_effect=[ol_mock, cover_mock]):
         resp = client.post("/isbn/9788845268038/import", headers=auth_headers)
@@ -499,7 +567,7 @@ def test_import_isbn_endpoint(client, auth_headers):
 
 def test_import_isbn_with_options(client, auth_headers):
     ol_mock    = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    cover_mock = _MockClient({"covers.openlibrary.org": _MockResp(content=b"x" * 2000)})
+    cover_mock = _MockClient({"covers.openlibrary.org": _MockResp(content=JPEG)})
 
     with patch("httpx.AsyncClient", side_effect=[ol_mock, cover_mock]):
         resp = client.post(
@@ -532,3 +600,56 @@ def test_isbn_endpoints_return_503_when_sources_fail(client, auth_headers):
         imported = client.post(f"/isbn/{SBN_ISBN}/import", headers=auth_headers)
     assert lookup.status_code == imported.status_code == 503
     assert "Riprova" in lookup.json()["detail"]
+
+
+# --- POST /books/{id}/cover ---
+
+@pytest.fixture
+def covers_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "COVERS_DIR", tmp_path)
+    return tmp_path
+
+
+def _create_book(client, headers, isbn):
+    resp = client.post("/books/", json={"title": "T", "author": "A", "isbn": isbn}, headers=headers)
+    assert resp.status_code == 201
+    return resp.json()["id"]
+
+
+def _fetch_cover(client, book_id, headers, url_map):
+    mock = _MockClient(url_map)
+    with patch("httpx.AsyncClient", return_value=mock):
+        return client.post(f"/books/{book_id}/cover", headers=headers), mock
+
+
+def test_fetch_cover_saves_and_updates_book(client, auth_headers, covers_dir):
+    book_id = _create_book(client, auth_headers, "978-88-429-3788-3")
+    resp, _ = _fetch_cover(client, book_id, auth_headers, {"amazon": _MockResp()})
+    assert resp.status_code == 200
+    assert resp.json()["cover_path"] == "covers/9788842937883.jpg"
+    assert (covers_dir / "9788842937883.jpg").read_bytes() == JPEG
+
+
+def test_fetch_cover_not_found_keeps_book_unchanged(client, auth_headers, covers_dir):
+    book_id = _create_book(client, auth_headers, SBN_ISBN)
+    resp, _ = _fetch_cover(client, book_id, auth_headers, {})
+    assert resp.status_code == 404
+    assert client.get(f"/books/{book_id}", headers=auth_headers).json()["cover_path"] is None
+
+
+@pytest.mark.parametrize("isbn", [None, "", "123", "../../../etc/passwd"])
+def test_fetch_cover_invalid_isbn_makes_no_request(client, auth_headers, covers_dir, isbn):
+    book_id = _create_book(client, auth_headers, isbn)
+    resp, mock = _fetch_cover(client, book_id, auth_headers, {"": _MockResp()})
+    assert resp.status_code == 400
+    assert mock.calls == [] and list(covers_dir.iterdir()) == []
+
+
+def test_fetch_cover_permissions(client, auth_headers, covers_dir):
+    from tests.conftest import auth_header, create_test_user, get_token
+    book_id = _create_book(client, auth_headers, SBN_ISBN)
+    create_test_user("coverother", "coverother@example.com")
+    other = auth_header(get_token(client, "coverother"))
+    assert client.post(f"/books/{book_id}/cover").status_code == 401
+    resp, mock = _fetch_cover(client, book_id, other, {"": _MockResp()})
+    assert resp.status_code == 403 and mock.calls == []

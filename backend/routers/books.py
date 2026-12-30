@@ -5,6 +5,7 @@ from typing import List, Optional
 from datetime import datetime, timezone
 import io
 import zipfile
+from config import settings
 from database import get_db
 from models.book import Book, BookStatus
 from models.loan import Loan
@@ -12,6 +13,8 @@ from models.user import User, UserRole
 from schemas.book import BookCreate, BookUpdate, BookResponse, BookDetailResponse
 from schemas.loan import LoanOut, loan_to_out
 from schemas.export import ImportResult
+from services.cover_download import download_cover
+from services.isbn_lookup import is_valid_isbn, normalize_isbn
 from services.export_service import build_export_zip, import_export_zip
 from middleware.auth import get_current_user
 
@@ -167,6 +170,28 @@ def update_book(
     book = _get_book_or_403(book_id, db, current_user)
     for field, value in book_data.model_dump(exclude_unset=True).items():
         setattr(book, field, value)
+    book.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(book)
+    return book
+
+
+@router.post("/{book_id}/cover", response_model=BookResponse)
+async def fetch_book_cover(
+    book_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Cerca e salva la copertina di un libro già in libreria."""
+    book = _get_book_or_403(book_id, db, current_user)
+    # L'ISBN salvato può essere stato scritto a mano e diventa un nome di file
+    isbn = normalize_isbn(book.isbn or "")
+    if not is_valid_isbn(isbn):
+        raise HTTPException(status_code=400, detail="Il libro non ha un ISBN valido")
+    cover_path = await download_cover(isbn, settings.COVERS_DIR)
+    if not cover_path:
+        raise HTTPException(status_code=404, detail="Nessuna copertina trovata per questo ISBN")
+    book.cover_path = cover_path
     book.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(book)

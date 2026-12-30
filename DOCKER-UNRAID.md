@@ -202,7 +202,7 @@ Se usi NPM (raccomandato per HTTPS):
 
 ### Chiave Google Books (opzionale)
 
-Senza chiave Google assegna quota zero, quindi la fonte resta disattivata: i libri italiani arrivano da SBN, ma senza trama e spesso senza copertina.
+Senza chiave Google assegna quota zero, quindi la fonte resta disattivata: i libri italiani arrivano da SBN e le copertine da altre fonti pubbliche, ma senza trama.
 
 1. Su [console.cloud.google.com](https://console.cloud.google.com) crea un progetto e abilita **Books API**
 2. **API e servizi → Credenziali → Crea credenziali → Chiave API**

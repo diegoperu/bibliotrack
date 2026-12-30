@@ -223,7 +223,10 @@ async def import_export_zip(db: Session, owner_id: int, zip_bytes: bytes) -> Imp
                 cover_path = f"covers/{dest.name}"
             elif isbn:
                 fallback = book_export.cover_url if _is_safe_cover_url(book_export.cover_url) else None
-                cover_path = await download_cover(isbn, settings.COVERS_DIR, fallback_url=fallback)
+                # Solo le fonti dell'export: cercare altrove rallenterebbe gli import grandi
+                cover_path = await download_cover(
+                    isbn, settings.COVERS_DIR, fallback_url=fallback, retail_sources=False,
+                )
 
             book = Book(
                 isbn=isbn,

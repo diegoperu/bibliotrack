@@ -29,7 +29,7 @@
 | Frontend | React 18 + Vite + TailwindCSS 3 |
 | Camera/ISBN | BarcodeDetector API + QuaggaJS (fallback iOS) |
 | Metadata ISBN | OPAC SBN gateway JSON (primario IT) + Open Library API + Google Books API (solo con `GOOGLE_BOOKS_API_KEY`) |
-| Copertine | Open Library Covers API + scraping fallback |
+| Copertine | Open Library Covers → Amazon (URL immagini, solo ISBN 978) → Google Books (immagine pubblica, senza chiave) |
 | Server | Nginx reverse proxy + systemd |
 | Python deps | `uv` (package manager consigliato) |
 
@@ -945,11 +945,24 @@ Test: 126/126 pass (Python 3.11 dal lock, escluso uvloop); i 3 ISBN verificati s
 
 Files: `backend/services/sbn_client.py` (nuovo), `backend/services/isbn_lookup.py`, `backend/routers/isbn.py`, `backend/config.py`, `backend/requirements*`, `backend/tests/test_isbn.py`, `backend/.env.example`, `frontend/src/components/books/AddBookModal.jsx`, `docker-compose.yml`, `docker/unraid-template.xml`, `DOCKER-UNRAID.md`, `README.md`
 
+### ✅ STEP 20 — Copertine senza chiave Google (2026-12-30)
+**Motivo:** SBN non fornisce copertine e Open Library non copre molte edizioni italiane.
+
+- `cover_download.py`: `find_cover()` prova in ordine Open Library → URL dai metadati → Amazon (ISBN-10, quindi non per i 979) → Google `books/content?vid=ISBN…&zoom=1`. Decisione del lead; Amazon e Google qui NON sono API ufficiali: possono sparire, il libro si salva comunque. Condizioni d'uso non verificate
+- Validazione: firma JPEG/PNG/GIF/WEBP, max 10 MB, peso minimo. Il segnaposto Google ha misure plausibili (128×190) ma pesa ~1,3 KB → soglia 3 KB. Non usare `zoom` > 1: restituisce spesso lo stesso segnaposto da 246 KB
+- `POST /books/{id}/cover` (proprietario o admin; ISBN validato perché diventa nome file) + pulsante «Cerca copertina» in `BookDetail.jsx`, visibile se la copertina manca o non si carica
+- Import ZIP invariato (`retail_sources=False`): cercare altrove rallenterebbe gli import grandi
+- Trama: nessuna fonte affidabile senza chiave Google (librerie online rispondono 403/429)
+
+Test: 147/147 pass; copertine dei 3 ISBN scaricate davvero via server reale. **Non verificato:** pulsante in browser reale.
+
+Files: `backend/services/cover_download.py`, `backend/services/isbn_lookup.py`, `backend/services/export_service.py`, `backend/routers/books.py`, `backend/tests/test_isbn.py`, `frontend/src/pages/BookDetail.jsx`, `README.md`, `DOCKER-UNRAID.md`
+
 ---
 
 ## Sessione Corrente
 
-**Ultimo step completato:** STEP 19 — fonti ISBN ✅ (commit locale, da deployare; chiave Google facoltativa). Precedente: STEP 18 — D12/D13 ✅ (commit locale). Tutte le domande DOMANDE.md D1–D13 risposte. STEP 14–17 in produzione e verificati. Prossimo: MOBILE-2 (con Capacitor 8) o nuove feature
+**Ultimo step completato:** STEP 20 — copertine ✅. STEP 19 — fonti ISBN ✅. Entrambi su GitHub, da deployare; chiave Google facoltativa. Precedente: STEP 18 — D12/D13 ✅ (commit locale). Tutte le domande DOMANDE.md D1–D13 risposte. STEP 14–17 in produzione e verificati. Prossimo: MOBILE-2 (con Capacitor 8) o nuove feature
 **Stato:** Selfhosted completo con backup web funzionante (pagina + endpoint, verificati end-to-end). `mobile/` scaffoldato (STEP MOBILE-1), in pausa — MOBILE-2 in coda.
 **Prossimi step previsti:**
 - STEP MOBILE-2: scanner nativo + cascade ISBN lato client — vedi shared/MOBILE-ROADMAP.md
