@@ -15,7 +15,7 @@ Regola: **la versione corrente deve saper leggere tutte le versioni precedenti.*
 
 ---
 
-## Versione 1 (attuale)
+## Versione 1 (immutabile, superata dalla [versione 2](#versione-2-con-prestiti))
 
 ### Struttura
 
@@ -97,8 +97,8 @@ Regola: **la versione corrente deve saper leggere tutte le versioni precedenti.*
 | `owner_id` | Multi-user selfhosted — non esiste su mobile |
 | `cover_path` | Path locale server — inutile su altro sistema |
 
-Le copertine vengono ri-scaricate dall'`isbn` al momento dell'import,
-usando `cover_url` come fallback se il download ISBN fallisce.
+All'import si usa l'immagine contenuta nello ZIP, se presente. Altrimenti la copertina
+viene riscaricata da Open Library tramite `isbn`, con `cover_url` come fallback.
 
 ---
 
@@ -122,7 +122,7 @@ Mai errore per campi opzionali mancanti.
 
 Se `status` contiene un valore non riconosciuto, importa come `"to_read"`.
 
-### Versioni future (schema_version > 1)
+### Versioni future (schema_version > 2)
 
 Se il file importato ha `schema_version` superiore alla versione supportata
 dall'app, mostrare avviso: "Il file è stato creato con una versione più recente
@@ -136,15 +136,17 @@ Procedere comunque con i campi noti.
 | Versione | Data | Modifiche |
 |----------|------|-----------|
 | 1 | 2025-01 | Versione iniziale |
-| 2 | 2026-06 | Aggiunto array `loans` per BookExport; aggiunto array `borrowers` a livello root |
+| 2 | 2026-06 | Aggiunto array `loans` per BookExport |
 
 ---
 
 ## Versione 2 (con prestiti)
 
+Versione attuale. Schema formale: `export-schema.v2.json`.
+
 ### Modifiche rispetto a v1
 
-**Header:** aggiunto campo opzionale `borrowers` (array di nomi distinti).
+**Header:** invariato, salvo `schema_version: 2`.
 
 **BookExport:** aggiunto campo opzionale `loans` (array di LoanExport).
 

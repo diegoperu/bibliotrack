@@ -3,21 +3,15 @@
 > Questo file contiene le istruzioni operative per Claude Code
 > per completare la dockerizzazione del progetto al termine dello sviluppo.
 > 
-> **Quando eseguire:** dopo che STEP 7 (deploy tradizionale) è completato.
+> **Stato:** STEP 8 completato, container in produzione. Il documento resta come
+> riferimento per i test dell'immagine e le note architetturali.
 > Leggere prima CLAUDE.md per lo stato attuale del progetto.
 
 ---
 
 ## Prerequisiti prima di dockerizzare
 
-Verificare che siano tutti completati:
-- [ ] STEP 1 — Backend Core ✅
-- [ ] STEP 2 — ISBN Lookup ✅  
-- [ ] STEP 3 — Frontend Base ✅
-- [ ] STEP 4 — Libreria & Visualizzazione ✅
-- [ ] STEP 5 — Scanner ISBN ✅
-- [ ] STEP 6 — Admin Panel ✅
-- [ ] STEP 7 — Deploy tradizionale ✅
+STEP 1–7 completati (vedi CLAUDE.md).
 
 ---
 
@@ -78,7 +72,7 @@ sleep 15
 curl http://localhost:8080/api/health
 ```
 
-Se health check risponde `{"status": "ok"}`, build OK.
+Se health check risponde `{"status": "ok", "version": "1.0.0"}`, build OK.
 
 ```bash
 # Pulizia test
@@ -88,9 +82,8 @@ docker stop bt-test && docker rm bt-test
 ### 8.5 — Test docker-compose
 
 ```bash
-# Copia .env.example e compila
-cp backend/.env.example .env.docker.test
-# Edita con valori test
+# Compose legge .env nella root: servono SECRET_KEY e ADMIN_PASSWORD (nessun default)
+(umask 077; set -C; printf 'SECRET_KEY=%s\nADMIN_PASSWORD=testpass123\n' "$(openssl rand -hex 32)" > .env)
 
 docker-compose up -d
 sleep 20
@@ -121,15 +114,14 @@ Prima di dichiarare STEP 8 completo, verificare:
 ```bash
 # 1. Health check risponde
 curl http://localhost:8080/api/health
-# atteso: {"status": "ok", "app": "BiblioTrack"}
+# atteso: {"status": "ok", "version": "1.0.0"}
 
 # 2. Frontend si carica
 curl -s http://localhost:8080/ | grep -i "BiblioTrack"
 
-# 3. Login funziona
+# 3. Login funziona (form, non JSON)
 curl -X POST http://localhost:8080/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"testpass123"}'
+  -d 'username=admin' -d 'password=testpass123'
 # atteso: {"access_token": "...", ...}
 
 # 4. Static covers serviti
@@ -140,8 +132,7 @@ curl -I http://localhost:8080/static/covers/
 docker-compose restart
 sleep 10
 curl -X POST http://localhost:8080/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"testpass123"}'
+  -d 'username=admin' -d 'password=testpass123'
 # deve ancora funzionare (utente admin nel db persistito)
 ```
 

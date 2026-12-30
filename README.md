@@ -18,7 +18,7 @@
 ![Nginx](https://img.shields.io/badge/Nginx-009639?logo=nginx&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN da fotocamera, metadati automatici via OPAC SBN (primario per editori italiani) + Open Library + Google Books.
+Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN da fotocamera, metadati automatici via OPAC SBN (primario per editori italiani) + Open Library + Google Books (opzionale, con chiave API).
 
 > Ispirata a Calibre-web. Funziona su smartphone e desktop.
 
@@ -27,7 +27,8 @@ Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN d
 ## Funzionalità
 
 - 📷 **Scansione ISBN** da fotocamera (Chrome/Android nativo, iOS via QuaggaJS)
-- 🔍 **Lookup automatico** metadati + copertina — OPAC SBN (editori italiani) → Open Library → Google Books (con chiave API opzionale)
+- 🔍 **Lookup automatico** metadati — OPAC SBN (editori italiani) → Open Library → Google Books (con chiave API opzionale)
+- 🖼️ **Copertine automatiche** — Open Library → Amazon → Google Books, senza chiave API; ricercabili anche dopo dal dettaglio libro
 - ✍️ **Inserimento manuale** come alternativa
 - 📚 **Libreria personale** con filtri, raggruppamento e ordinamento
 - 📤 **Gestione prestiti** — presta libri, traccia chi li ha, storico per persona
@@ -35,7 +36,7 @@ Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN d
 - 👤 **Gestione utenti** (admin / user)
 - 🎨 **4 temi**: Light · Dark · Catppuccin Light · Catppuccin Dark
 - 📱 **Responsive**: ottimizzata per smartphone, funziona su desktop
-- 🔒 **Autenticazione JWT** con refresh token automatico
+- 🔒 **Autenticazione JWT** con refresh token automatico e blocco dei tentativi di accesso ripetuti
 - 🏠 **Installabile** come PWA (home screen iOS/Android, standalone)
 
 ---
@@ -50,7 +51,8 @@ Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN d
 | Frontend | React 18 + Vite + TailwindCSS 3 |
 | Camera | BarcodeDetector API (Chrome/Android) + QuaggaJS (Firefox/iOS) |
 | Metadata | OPAC SBN (IT) · Open Library · Google Books (chiave API opzionale) |
-| Server | Nginx + systemd |
+| Copertine | Open Library · Amazon · Google Books (immagini pubbliche, senza chiave) |
+| Server | Nginx + systemd, oppure container Docker singolo |
 
 ---
 
@@ -58,14 +60,16 @@ Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN d
 
 ```bash
 # 1. Clona il repository
-git clone https://github.com/tuoutente/bibliotrack.git
+git clone https://github.com/diegoperu/bibliotrack.git
 cd bibliotrack
 
 # 2. Backend
 cd backend
 python3 -m venv venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
-pip install -r requirements-dev.txt   # runtime + pytest (lock con hash, Python 3.11 / Linux)
+pip install -r requirements-dev.txt   # runtime + pytest (lock con hash, solo Python 3.11 / Linux)
+# Windows (uvloop non è installabile) o altra versione di Python, senza lock:
+#   pip install -r requirements.in pytest pytest-asyncio
 cp .env.example .env
 # Edita .env: imposta SECRET_KEY con `openssl rand -hex 32`
 uvicorn main:app --reload --port 8000
@@ -78,14 +82,14 @@ npm run dev
 
 - App → `http://localhost:5173` (solo localhost; da un altro dispositivo in LAN: `npm run dev -- --host`)
 - API docs → `http://localhost:8000/docs`
+- Test backend → `cd backend && python -m pytest`
 
-**Primo avvio:** crea l'account admin direttamente nel DB (l'endpoint `/auth/register` è rimosso per sicurezza):
+**Primo avvio:** crea l'account admin direttamente nel DB (l'endpoint `/auth/register` è rimosso per sicurezza). Richiede il file `.env` creato sopra; il comando è per bash (su Windows: Git Bash):
 
 ```bash
 cd backend
 source venv/bin/activate    # Windows: venv\Scripts\activate
 python3 - <<'EOF'
-import os; os.environ.setdefault('SECRET_KEY', 'dev-key-change-me')
 from database import engine, Base, SessionLocal
 from models.user import User, UserRole
 from services.auth_service import hash_password
@@ -98,7 +102,7 @@ db.commit(); db.close(); print('Admin creato')
 EOF
 ```
 
-Oppure usa `deploy/setup.sh` che lo fa interattivamente.
+In produzione lo crea `deploy/setup.sh` (interattivo) o il container Docker al primo avvio.
 
 ---
 
@@ -106,8 +110,8 @@ Oppure usa `deploy/setup.sh` che lo fa interattivamente.
 
 ### Requisiti
 
-- Ubuntu 22.04 / Debian 12 (o equivalente con `apt`)
-- Python 3.11+
+- Debian 12 o equivalente con `apt`
+- `python3` in versione 3.11: il lock delle dipendenze è compilato per 3.11 / Linux, con altre versioni l'installazione può fallire (Ubuntu 22.04 fornisce 3.10, rifiutato dallo script)
 - Node.js 18+ (installato automaticamente se mancante)
 - Nginx
 - Root / sudo
@@ -116,7 +120,7 @@ Oppure usa `deploy/setup.sh` che lo fa interattivamente.
 
 ```bash
 # 1. Clona il repository sul server
-git clone https://github.com/tuoutente/bibliotrack.git /opt/src/bibliotrack
+git clone https://github.com/diegoperu/bibliotrack.git /opt/src/bibliotrack
 cd /opt/src/bibliotrack
 
 # 2. Esegui lo script
@@ -157,7 +161,13 @@ DATABASE_URL=sqlite:////opt/bibliotrack/backend/bibliotrack.db
 ACCESS_TOKEN_EXPIRE_MINUTES=60
 REFRESH_TOKEN_EXPIRE_DAYS=30
 COVERS_DIR=/opt/bibliotrack/backend/static/covers
+# Opzionale: trame e libri stranieri. Vuota = fonte disattivata
+GOOGLE_BOOKS_API_KEY=
 ```
+
+Come ottenere la chiave Google Books: [DOCKER-UNRAID.md](DOCKER-UNRAID.md#chiave-google-books-opzionale).
+
+> Non aggiungere a `backend/.env` variabili diverse da quelle di `.env.example`: l'app rifiuta di avviarsi.
 
 ### HTTPS (Let's Encrypt)
 
@@ -223,16 +233,25 @@ Clicca **Apply** → attendi 20 secondi → apri `http://IP-UNRAID:8080`.
 > `ADMIN_*` sono usate **solo al primo avvio** (DB vuoto) per creare l'account admin.  
 > Dopo il primo avvio puoi rimuoverle per sicurezza.
 
+**Variabili opzionali:**
+
+| Variabile | Default | Uso |
+|---|---|---|
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | IP dei proxy fidati. **Necessaria dietro reverse proxy** (vedi sotto) |
+| `GOOGLE_BOOKS_API_KEY` | vuota | Aggiunge trame e libri stranieri ([come ottenerla](DOCKER-UNRAID.md#chiave-google-books-opzionale)) |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Durata del token di accesso |
+| `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | Durata della sessione senza nuovo login |
+
 ### Opzione B — docker-compose (test locale / server Linux)
 
 ```bash
-# Copia e configura
-cp backend/.env.example .env
-# Edita .env: imposta SECRET_KEY, ADMIN_PASSWORD
+# Crea .env nella root del progetto (una volta sola: cambiare SECRET_KEY scollega tutti gli utenti)
+(umask 077; set -C; echo "SECRET_KEY=$(openssl rand -hex 32)" > .env)
+# Aggiungi a .env la riga: ADMIN_PASSWORD=<password-lunga-e-unica>
 
 # Avvia
-SECRET_KEY=$(openssl rand -hex 32) ADMIN_PASSWORD='<password-lunga-e-unica>' docker-compose up -d
-# Senza queste due variabili docker-compose si rifiuta di partire (nessun valore di default)
+docker compose up -d
+# Senza queste due variabili compose si rifiuta di partire (nessun valore di default)
 
 # Verifica
 curl http://localhost:8080/api/health
@@ -252,8 +271,11 @@ curl http://IP-UNRAID:8080/api/health
 cd /mnt/user/appdata/bibliotrack-build
 git pull
 docker build -t bibliotrack:latest .
-# Poi in Unraid UI: Docker → BiblioTrack → Force Update
+docker stop BiblioTrack && docker rm BiblioTrack
+# Poi ricrea il container dalla UI con gli stessi parametri (i dati restano in /data)
 ```
+
+> **Force Update** funziona solo se l'immagine arriva da un registry (es. ghcr.io), non con la build locale.
 
 ### Reverse proxy (NPM / Nginx Proxy Manager)
 
@@ -262,6 +284,7 @@ Se BiblioTrack è dietro NPM o altro reverse proxy che termina SSL:
 1. **Scheme upstream**: imposta `http` (non `https`) — il container parla HTTP sulla porta 8080
 2. **Force SSL** e **Websockets Support**: attivati su NPM
 3. NPM deve passare `X-Forwarded-Proto: https` al container (attivo di default con Force SSL)
+4. Imposta `FORWARDED_ALLOW_IPS=127.0.0.1,<IP_DI_NPM>` sul container: senza, il limite sui login falliti vede un solo IP per tutti e 10 errori di chiunque bloccano l'accesso a tutti. Come trovare l'IP: [DOCKER-UNRAID.md](DOCKER-UNRAID.md#reverse-proxy-con-nginx-proxy-manager)
 
 ### Troubleshooting
 
@@ -299,13 +322,15 @@ db.commit(); print('OK')
 cd /opt/src/bibliotrack
 git pull
 
-# Backend
-source /opt/bibliotrack/venv/bin/activate
-pip install -r backend/requirements.txt   # lock con hash: pip ne verifica l'integrità
+# Backend (.env, database e copertine non sono nel repository: restano invariati)
+sudo cp -r backend/. /opt/bibliotrack/backend/
+sudo chown -R bibliotrack:bibliotrack /opt/bibliotrack/backend
+# lock con hash: pip ne verifica l'integrità
+sudo -u bibliotrack /opt/bibliotrack/venv/bin/pip install -r /opt/bibliotrack/backend/requirements.txt
 
 # Frontend
 cd frontend && npm ci && npm run build
-cp -r dist/. /opt/bibliotrack/frontend/dist/
+sudo cp -r dist/. /opt/bibliotrack/frontend/dist/
 cd ..
 
 # Riavvia
@@ -354,7 +379,7 @@ sudo systemctl restart bibliotrack
 1. Tap su **"➕ Aggiungi libro"** nella sidebar
 2. Scegli **"Scansiona barcode"** → permetti accesso fotocamera
 3. Inquadra il codice a barre del libro
-4. Verifica i metadati recuperati automaticamente
+4. Verifica i metadati recuperati automaticamente (la trama c'è solo se la fonte la fornisce: per i libri italiani serve di norma la chiave Google Books)
 5. Aggiungi genere, stato di lettura, valutazione, note
 6. **"Aggiungi alla libreria"**
 
@@ -367,6 +392,10 @@ sudo systemctl restart bibliotrack
 1. Tap **"➕ Aggiungi libro"** → **"Inserimento manuale"**
 2. Compila titolo (obbligatorio), autore (obbligatorio) e campi opzionali
 3. Salva
+
+**Se la ricerca non trova il libro:** «non trovato» significa che nessun catalogo lo ha; se invece alcuni cataloghi non sono raggiungibili, l'app lo segnala e conviene riprovare più tardi.
+
+**Copertina mancante:** apri il dettaglio del libro e tap su **"🖼️ Cerca copertina"** (visibile se la copertina manca o non si carica; serve un ISBN valido).
 
 ### Filtri e ordinamento
 
@@ -451,19 +480,19 @@ POST /auth/login                    → {access_token, refresh_token}
 POST /auth/refresh                  → {access_token}  body: {"token": "<refresh>"}
 GET  /auth/me                       → utente corrente
 
-GET    /books/                      → lista libri (propri; admin vede tutti)
+GET    /books/                      → lista dei propri libri (anche per admin; ?all_users=true: tutti, solo admin)
 POST   /books/                      → crea libro manualmente
 GET    /books/{id}                  → dettaglio libro
 PATCH  /books/{id}                  → aggiorna libro
 DELETE /books/{id}                  → elimina libro
 
-GET  /isbn/{code}                   → lookup metadati ISBN (autenticato)
+GET  /isbn/{code}                   → lookup metadati ISBN (404 = non trovato, 503 = fonti non raggiungibili)
 POST /isbn/{code}/import            → importa libro da ISBN
 POST /books/{id}/cover              → cerca e salva la copertina di un libro
 
 GET    /books/{id}/loans            → storico prestiti libro
 
-GET    /loans                       → lista prestiti (propri; admin vede tutti)
+GET    /loans                       → lista dei propri prestiti (anche per admin)
 GET    /loans/active                → prestiti attivi
 POST   /loans                       → crea prestito (find-or-create borrower)
 PUT    /loans/{id}/return           → segna restituito
@@ -475,23 +504,32 @@ POST   /books/import                → importa ZIP (multipart, max 50MB) → {i
 
 GET    /users/                      → lista utenti (admin)
 POST   /users/                      → crea utente (admin)
-PATCH  /users/{id}                  → aggiorna utente
+GET    /users/{id}                  → dettaglio utente (sé stessi o admin)
+PATCH  /users/{id}                  → aggiorna utente (sé stessi o admin; ruolo e stato solo admin)
 DELETE /users/{id}                  → elimina utente (admin)
+POST   /users/{id}/change-password  → cambia la propria password
 POST   /users/{id}/admin-reset-password  → reset password (admin)
+
+GET    /health                      → stato del servizio (pubblico)
 ```
 
-> **Nota:** `/auth/register` è stato rimosso. Nuovi utenti si creano solo tramite il pannello Admin (autenticato) o lo script `deploy/setup.sh`.
+Tranne `/auth/login`, `/auth/refresh` e `/health`, tutti gli endpoint richiedono l'access token (`Authorization: Bearer …`). `/auth/login` riceve `username` e `password` come form, non JSON. Con Docker i percorsi hanno il prefisso `/api`.
 
-Documentazione interattiva: `http://server/docs`
+> **Nota:** `/auth/register` è stato rimosso. Nuovi utenti si creano solo dal pannello Admin; il primo admin da `deploy/setup.sh` o dal container Docker al primo avvio.
+
+Documentazione interattiva: `http://localhost:8000/docs`, solo in sviluppo (nginx non la espone in produzione).
 
 ---
 
 ## Sicurezza
 
-- **Nessun endpoint pubblico di registrazione** — `/auth/register` rimosso. Solo l'admin può creare utenti tramite il pannello Admin o `setup.sh`.
-- **Password**: minimo 8 caratteri, hashing bcrypt con salt casuale.
-- **JWT**: access token (60 min) + refresh token (30 giorni). Refresh inviato nel body JSON, non in URL.
-- **SECRET_KEY**: obbligatoria, minimo 32 caratteri. Il server non si avvia senza una chiave sicura.
+- **Nessun endpoint pubblico di registrazione** — `/auth/register` rimosso. Solo l'admin può creare utenti tramite il pannello Admin.
+- **Password**: da 8 caratteri a 72 byte (limite di bcrypt), hashing bcrypt con salt casuale.
+- **Tentativi di accesso**: dopo 10 fallimenti per IP o 5 per username in 15 minuti, blocco di 15 minuti (HTTP 429 con `Retry-After`). Anche il cambio password si blocca dopo 5 errori. Contatori in memoria: si azzerano al riavvio e richiedono un solo worker uvicorn. Dietro reverse proxy imposta `FORWARDED_ALLOW_IPS`.
+- **JWT** (HS256): access token + refresh token, durate configurabili (60 min / 30 giorni in `.env.example` e `docker-compose.yml`; 30 min / 7 giorni se non impostate). Refresh inviato nel body JSON, non in URL.
+- **SECRET_KEY**: minimo 32 caratteri, altrimenti l'app non si avvia. Il container Docker la richiede sempre; fuori da Docker, se manca, l'app parte con una chiave di default **nota e insicura** e lo segnala solo nei log: impostala sempre.
+- **Dipendenze**: lock Python con hash verificati, immagini Docker base fissate per digest. Aggiornamento e scansione: [DOCKER-UNRAID.md](DOCKER-UNRAID.md#immagini-base-e-scansione-vulnerabilità).
+- **GOOGLE_BOOKS_API_KEY**: opzionale, inviata solo in header e mai scritta nei log. Limitala alla sola Books API.
 - **Headers HTTP**: `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Content-Security-Policy`, `Permissions-Policy`.
 - **HTTPS**: non abilitato di default — attivare con `sudo certbot --nginx -d tuodominio.it` dopo il deploy.
 - **Import ZIP**: guard anti-SSRF sulle `cover_url` (rifiutati IP privati/loopback/link-local), limiti su dimensione compressa (50MB) e decompressa (20MB JSON / 10MB per copertina).
@@ -513,7 +551,7 @@ Documentazione interattiva: `http://server/docs`
 | 7 | Deploy & Documentazione | ✅ |
 | 8 | Docker + Unraid | ✅ |
 | — | Audit sicurezza | ✅ |
-| — | ISBN fallback IBS.it (Algolia) + logging cascade | rimosso (STEP 19) |
+| 9 | ISBN fallback IBS.it (Algolia) + logging cascade | fonte IBS rimossa (STEP 19) |
 | — | Fix scanner barcode Android (BarcodeDetector) | ✅ |
 | — | Fix scanner barcode Firefox/iOS (QuaggaJS) | ✅ |
 | 10 | Icone + PWA manifest (favicon, home screen, Unraid) | ✅ |
@@ -523,6 +561,13 @@ Documentazione interattiva: `http://server/docs`
 | 12 | Export/Import backend (ZIP: libri + prestiti + copertine) | ✅ |
 | 13 | UI Backup su web (export/import da sidebar) | ✅ |
 | — | Audit sicurezza profondo (SSRF import, FK SQLite, zip bomb, timing) | ✅ |
+| 14 | Limite ai tentativi di login e cambio password | ✅ |
+| 15 | Lock Python con hash + aggiornamento backend | ✅ |
+| 16 | Aggiornamento frontend, Capacitor e immagini Docker | ✅ |
+| 17 | Da python-jose a PyJWT | ✅ |
+| 18 | Nessun segreto di default in docker-compose | ✅ |
+| 19 | Fonti ISBN: nuovo client SBN + Google Books con chiave | ✅ |
+| 20 | Copertine senza chiave Google + «Cerca copertina» | ✅ |
 | MOBILE-1 | Scaffold Capacitor + SQLite locale + UI components (solo Android) | ✅ |
 
 ---
@@ -557,4 +602,4 @@ La versione mobile (Capacitor, **solo Android** per ora — iOS richiede Mac/Xco
 
 ## Licenza
 
-MIT
+[MIT](LICENSE)

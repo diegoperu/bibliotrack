@@ -54,7 +54,11 @@ bibliotrack/
 ## Cosa manca ancora (STEP MOBILE-2)
 
 - ISBNScanner.jsx → da sostituire con scanner nativo (Capacitor barcode plugin)
-- Cascade ISBN lookup → da rieseguire lato client JS (stesse API, no backend)
+- Cascade ISBN lookup → da rieseguire lato client JS, senza backend. Fonti attuali (STEP 19–20):
+  gateway JSON OPAC SBN (ISBN italiani, endpoint non documentato) → Open Library → Google Books
+  solo con chiave API; copertine da Open Library, Amazon, Google. Riferimento:
+  `backend/services/sbn_client.py`, `isbn_lookup.py`, `cover_download.py`.
+  Da decidere: come gestire la chiave Google (non va inclusa nell'APK)
 - UI prestiti (schema DB `borrowers`/`loans` già pronto da MOBILE-1, manca la UI)
 
 ## Collegamento opzionale al backend selfhosted
@@ -72,7 +76,7 @@ usa le API esistenti con un token utente normale.
 
 | Layer | Tecnologia |
 |-------|-----------|
-| Framework | Capacitor 6 |
+| Framework | Capacitor 6.2.2 (passaggio a Capacitor 8 con MOBILE-2) |
 | UI | React 18 + TailwindCSS (stesso del selfhosted) |
 | Database locale | @capacitor-community/sqlite |
 | Scanner | @capacitor-community/barcode-scanner |

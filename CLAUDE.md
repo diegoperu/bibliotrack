@@ -41,6 +41,8 @@
 bibliotrack/
 ├── CLAUDE.md                  ← questo file (aggiorna ogni step)
 ├── README.md                  ← istruzioni installazione/uso
+├── LICENSE                    ← MIT
+├── DOMANDE.md                 ← domande e decisioni (D1–D13)
 ├── backend/
 │   ├── main.py
 │   ├── config.py
@@ -61,14 +63,16 @@ bibliotrack/
 │   │   ├── __init__.py
 │   │   ├── isbn_lookup.py     ← cascade fonti + completamento Google
 │   │   ├── sbn_client.py      ← client e parser OPAC SBN
-│   │   ├── cover_download.py
+│   │   ├── cover_download.py      ← ricerca e validazione copertine
+│   │   ├── export_service.py      ← export/import ZIP
 │   │   ├── auth_service.py
 │   │   └── login_limiter.py   ← rate limiting login/change-password (in memoria)
 │   ├── schemas/
 │   │   ├── __init__.py
 │   │   ├── user.py
 │   │   ├── book.py
-│   │   └── loan.py            ← BorrowerOut, BorrowerSuggestion, LoanOut, LoanCreate, LoanReturn, BorrowerDetail, loan_to_out()
+│   │   ├── loan.py            ← BorrowerOut, BorrowerSuggestion, LoanOut, LoanCreate, LoanReturn, BorrowerDetail, loan_to_out()
+│   │   └── export.py              ← schema export v2
 │   ├── middleware/
 │   │   └── auth.py
 │   ├── static/
@@ -78,9 +82,10 @@ bibliotrack/
 │   │   ├── test_auth.py
 │   │   ├── test_books.py
 │   │   ├── test_isbn.py
-│   │   ├── test_loans.py      ← 18 test prestiti
-│   │   ├── test_login_limiter.py ← 16 test rate limiting
-│   │   └── test_tokens.py     ← 8 test regressione JWT
+│   │   ├── test_export.py
+│   │   ├── test_loans.py
+│   │   ├── test_login_limiter.py ← rate limiting
+│   │   └── test_tokens.py     ← regressione JWT
 │   ├── requirements.in        ← dipendenze dirette runtime (sorgente)
 │   ├── requirements.txt       ← lock con hash runtime (uv, py3.11/linux)
 │   ├── requirements-dev.in/.txt ← + pytest (solo sviluppo, NON nell'immagine)
@@ -110,7 +115,6 @@ bibliotrack/
 │       │   │   ├── BookCard.jsx
 │       │   │   ├── BookGrid.jsx
 │       │   │   ├── BookList.jsx
-│       │   │   ├── BookDetail.jsx
 │       │   │   └── AddBookModal.jsx
 │       │   ├── loans/
 │       │   │   └── LoanModal.jsx      ← modal presta libro + autocomplete borrower
@@ -120,13 +124,17 @@ bibliotrack/
 │       │   └── ui/
 │       │       ├── ThemeSwitcher.jsx
 │       │       ├── FilterBar.jsx
-│       │       └── SortGroupBar.jsx
+│       │       ├── SortGroupBar.jsx
+│       │       └── StarRating.jsx
+│       ├── lib/
+│       │   └── bookUtils.js
 │       ├── pages/
 │       │   ├── Library.jsx
 │       │   ├── Login.jsx
 │       │   ├── BookDetail.jsx
 │       │   ├── AddBook.jsx
 │       │   ├── Loans.jsx              ← tab Attivi + tab Per persona
+│       │   ├── Backup.jsx             ← export/import ZIP
 │       │   └── Admin.jsx
 │       ├── stores/
 │       │   ├── authStore.js   ← Zustand
@@ -134,6 +142,7 @@ bibliotrack/
 │       └── styles/
 │           ├── themes.css     ← CSS variables per 4 temi
 │           └── index.css
+├── mobile/                    ← app Capacitor Android (STEP MOBILE-1)
 ├── deploy/
 │   ├── bibliotrack.service    ← systemd unit (con hardening)
 │   ├── nginx.conf             ← nginx reverse proxy + CSP headers
@@ -153,7 +162,8 @@ bibliotrack/
 ├── shared/                        ← contratti condivisi selfhosted/mobile
 │   ├── MOBILE-ROADMAP.md          ← architettura e roadmap versione mobile
 │   ├── export-schema.md           ← specifica formato export JSON versionato
-│   └── export-schema.v1.json      ← JSON Schema formale draft-07
+│   ├── export-schema.v1.json      ← JSON Schema formale v1 (immutabile)
+│   └── export-schema.v2.json      ← JSON Schema formale v2 (attuale, con prestiti)
 └── .gitignore
 ```
 
@@ -957,6 +967,20 @@ Files: `backend/services/sbn_client.py` (nuovo), `backend/services/isbn_lookup.p
 Test: 147/147 pass; copertine dei 3 ISBN scaricate davvero via server reale. **Non verificato:** pulsante in browser reale.
 
 Files: `backend/services/cover_download.py`, `backend/services/isbn_lookup.py`, `backend/services/export_service.py`, `backend/routers/books.py`, `backend/tests/test_isbn.py`, `frontend/src/pages/BookDetail.jsx`, `README.md`, `DOCKER-UNRAID.md`
+
+### ✅ DOC — Riallineamento documentazione (2026-12-30)
+**Motivo:** README e guide non seguivano gli STEP 14–20 e contenevano comandi non funzionanti.
+
+- `README.md`: snippet admin (chiave di 17 caratteri, rifiutata dal validator), aggiornamento bare-metal (il codice backend non veniva copiato), compose, installazione su Windows (`uvloop`), permessi admin su `/books` e `/loans`, `/docs` non esposto in produzione, `SECRET_KEY` di default, rate limiting, `FORWARDED_ALLOW_IPS`, chiave Google, copertine, tabella step
+- `DOCKER-UNRAID.md`: `build-and-push.sh` vuole `GITHUB_USER`, non `REGISTRY`; `DOCKER-CLAUDECODE.md`: login via form, non JSON
+- `shared/*`, `docker/unraid-template.xml`: versione schema attuale, fonti ISBN
+
+Difetti di codice trovati e corretti (via del lead, 2026-12-30):
+- `frontend/vite.config.js`: mancava il proxy `/loans` → prestiti non funzionanti con `npm run dev` (produzione non affetta). `bypass` per le richieste HTML: `/loans` è anche una pagina React
+- `deploy/setup.sh`: dati admin interpolati nel sorgente Python (un apice rompeva lo script o eseguiva codice) → passati via ambiente con heredoc quotato, fuori dagli argomenti di processo; password oltre 72 byte rifiutata; Node 20 (EOL) → 22; tolto il riferimento a `/docs` con `DEBUG` (inesistente)
+- Aggiunto `LICENSE` (MIT)
+
+Verificato: creazione admin con apici, virgolette e `$()` nei valori; proxy con server Vite reale; build frontend. **Non verificato:** `setup.sh` completo su un server Linux (incluso `sudo --preserve-env`).
 
 ---
 

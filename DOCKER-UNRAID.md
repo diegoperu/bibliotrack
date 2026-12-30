@@ -47,7 +47,7 @@ Dal tuo PC:
 scp -r ./bibliotrack root@192.168.1.X:/mnt/user/appdata/bibliotrack-build
 
 # Oppure via Unraid terminal: clona dal tuo git server/GitHub
-git clone https://github.com/tuoutente/bibliotrack /mnt/user/appdata/bibliotrack-build
+git clone https://github.com/diegoperu/bibliotrack /mnt/user/appdata/bibliotrack-build
 ```
 
 ### 2. Build dell'immagine su Unraid
@@ -102,6 +102,8 @@ Access:         Read/Write
 | `ADMIN_USERNAME` | `admin` |
 | `ADMIN_EMAIL` | `tua@email.it` |
 | `ADMIN_PASSWORD` | *(password sicura)* |
+| `FORWARDED_ALLOW_IPS` | *(solo dietro reverse proxy, vedi [sotto](#reverse-proxy-con-nginx-proxy-manager))* |
+| `GOOGLE_BOOKS_API_KEY` | *(opzionale, vedi [sotto](#chiave-google-books-opzionale))* |
 
 Clicca **Apply** e poi **Done**.
 
@@ -127,8 +129,8 @@ echo "IL_TUO_TOKEN" | docker login ghcr.io -u IL_TUO_USERNAME --password-stdin
 ```bash
 cd bibliotrack
 
-# Build per amd64 (CPU Unraid tipica)
-REGISTRY=ghcr.io/tuoutente ./docker/build-and-push.sh latest
+# Build solo amd64 (CPU Unraid tipica); senza PLATFORMS compila anche arm64
+GITHUB_USER=tuoutente PLATFORMS=linux/amd64 bash docker/build-and-push.sh
 
 # L'immagine sarà disponibile come:
 # ghcr.io/tuoutente/bibliotrack:latest
@@ -202,7 +204,7 @@ Se usi NPM (raccomandato per HTTPS):
 
 ### Chiave Google Books (opzionale)
 
-Senza chiave Google assegna quota zero, quindi la fonte resta disattivata: i libri italiani arrivano da SBN e le copertine da altre fonti pubbliche, ma senza trama.
+Senza chiave Google assegna quota zero, quindi la fonte resta disattivata: i libri italiani arrivano da SBN e le copertine da Open Library, Amazon e Google (immagini pubbliche), ma di norma senza trama.
 
 1. Su [console.cloud.google.com](https://console.cloud.google.com) crea un progetto e abilita **Books API**
 2. **API e servizi → Credenziali → Crea credenziali → Chiave API**
@@ -286,7 +288,7 @@ Node 22 è supportato fino al 2027-04-30 (solo stage di build, non finisce nell'
 
 ```bash
 # Sul tuo PC
-REGISTRY=ghcr.io/tuoutente ./docker/build-and-push.sh latest
+GITHUB_USER=tuoutente PLATFORMS=linux/amd64 bash docker/build-and-push.sh
 
 # In Unraid UI
 # Docker > BiblioTrack > Force Update
@@ -303,7 +305,7 @@ Dopo l'avvio del container (attendi 15-20 secondi):
 curl http://IP-UNRAID:8080/api/health
 
 # Risposta attesa:
-# {"status": "ok", "app": "BiblioTrack"}
+# {"status": "ok", "version": "1.0.0"}
 ```
 
 Apri nel browser: `http://IP-UNRAID:8080`
