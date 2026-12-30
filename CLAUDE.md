@@ -962,12 +962,17 @@ Files: `backend/services/cover_download.py`, `backend/services/isbn_lookup.py`, 
 
 ## Sessione Corrente
 
-**Ultimo step completato:** STEP 20 — copertine ✅. STEP 19 — fonti ISBN ✅. Entrambi su GitHub, da deployare; chiave Google facoltativa. Precedente: STEP 18 — D12/D13 ✅ (commit locale). Tutte le domande DOMANDE.md D1–D13 risposte. STEP 14–17 in produzione e verificati. Prossimo: MOBILE-2 (con Capacitor 8) o nuove feature
+**Ultimo step completato:** STEP 20 — copertine ✅. STEP 19 — fonti ISBN ✅. Entrambi su GitHub e in produzione con chiave Google (confermato dal lead, 2026-12-30). Precedente: STEP 18 — D12/D13 ✅ (commit locale). Tutte le domande DOMANDE.md D1–D13 risposte. STEP 14–17 in produzione e verificati. Prossimo: MOBILE-2 (con Capacitor 8) o nuove feature
 **Stato:** Selfhosted completo con backup web funzionante (pagina + endpoint, verificati end-to-end). `mobile/` scaffoldato (STEP MOBILE-1), in pausa — MOBILE-2 in coda.
 **Prossimi step previsti:**
 - STEP MOBILE-2: scanner nativo + cascade ISBN lato client — vedi shared/MOBILE-ROADMAP.md
 - STEP MOBILE-3: export/import JSON su mobile — riusa formato di `export_service.py`, contratto già validato dalla UI web
 - Deploy Docker: GIÀ online su internet con dominio proprio (login app; Authelia non ancora operativo) — vedi CHECK CVE 2026-10-23
+- **Trama da Google Books nella web GUI** (richiesta 2026-12-30, da fare) — solo se `GOOGLE_BOOKS_API_KEY` è impostata e Google ha la trama; altrimenti nessun errore e nessuna sezione vuota
+  - Già presente: il backend salva la trama all'import (STEP 19) e `BookDetail.jsx` la mostra se il libro ce l'ha
+  - Manca: trama nell'anteprima di `AddBookModal.jsx`; recupero per i libri già salvati senza trama (sul modello di `POST /books/{id}/cover` + pulsante), senza sovrascrivere una trama scritta a mano
+  - Manca: per i libri trovati su Open Library senza trama Google non viene interrogato (oggi solo per i risultati SBN)
+  - Prerequisito soddisfatto: chiave attiva sull'istanza Unraid, funzionante (confermato dal lead, 2026-12-30)
 - Nuove feature selfhosted (aggiungere qui quando definite)
 **Note tecniche:**
 - `/auth/register` rimosso — creazione utenti solo via admin panel o entrypoint Docker
