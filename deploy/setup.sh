@@ -52,7 +52,7 @@ ok "Dipendenze installate"
 NODE_VER=$(node --version 2>/dev/null | sed 's/v//' | cut -d. -f1 || echo "0")
 if [[ "$NODE_VER" -lt $NODE_MIN ]]; then
     log "Installazione Node.js $NODE_MIN+..."
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
     apt-get install -y -qq nodejs
 fi
 ok "Node.js $(node --version) OK"
@@ -157,25 +157,31 @@ if [[ "${CREATE_ADMIN,,}" == "s" ]]; then
     read -r -s -p "  Password admin (min 8 caratteri): " ADMIN_PASS; echo
     if [[ ${#ADMIN_PASS} -lt 8 ]]; then
         warn "Password troppo corta (min 8 caratteri) — utente non creato"
+    elif [[ $(printf '%s' "$ADMIN_PASS" | wc -c) -gt 72 ]]; then
+        warn "Password troppo lunga (max 72 byte, limite di bcrypt) — utente non creato"
     else
-        sudo -u "$APP_USER" \
-            DATABASE_URL="sqlite:////${APP_DIR}/backend/bibliotrack.db" \
-            COVERS_DIR="${APP_DIR}/backend/static/covers" \
-            SECRET_KEY="$(grep SECRET_KEY "$ENV_FILE" | cut -d= -f2)" \
-            "$APP_DIR/venv/bin/python3" - <<PYEOF
+        # Valori passati via ambiente e heredoc quotato: mai interpolati nel codice Python.
+        # --preserve-env li tiene fuori dagli argomenti, visibili a tutti con ps.
+        APP_DIR="$APP_DIR" \
+        ADMIN_USER="$ADMIN_USER" ADMIN_EMAIL="$ADMIN_EMAIL" ADMIN_PASS="$ADMIN_PASS" \
+        DATABASE_URL="sqlite:////${APP_DIR}/backend/bibliotrack.db" \
+        COVERS_DIR="${APP_DIR}/backend/static/covers" \
+        SECRET_KEY="$(grep '^SECRET_KEY=' "$ENV_FILE" | cut -d= -f2-)" \
+        sudo --preserve-env=APP_DIR,ADMIN_USER,ADMIN_EMAIL,ADMIN_PASS,DATABASE_URL,COVERS_DIR,SECRET_KEY \
+            -u "$APP_USER" "$APP_DIR/venv/bin/python3" - <<'PYEOF'
 import os, sys
-sys.path.insert(0, '${APP_DIR}/backend')
+sys.path.insert(0, os.path.join(os.environ['APP_DIR'], 'backend'))
 from database import engine, Base, SessionLocal
 from models.user import User, UserRole
 from services.auth_service import hash_password
 Base.metadata.create_all(bind=engine)
 db = SessionLocal()
-username = '${ADMIN_USER}'
+username = os.environ['ADMIN_USER']
 if not db.query(User).filter(User.username == username).first():
     db.add(User(
         username=username,
-        email='${ADMIN_EMAIL}',
-        hashed_password=hash_password('${ADMIN_PASS}'),
+        email=os.environ['ADMIN_EMAIL'],
+        hashed_password=hash_password(os.environ['ADMIN_PASS']),
         role=UserRole.admin,
         is_active=True,
     ))
@@ -198,7 +204,6 @@ echo -e "╚══════════════════════�
 echo ""
 info "App:    http://${SERVER_IP}"
 info "API:    http://${SERVER_IP}/health"
-info "Docs:   http://${SERVER_IP}/docs  (solo se DEBUG=true)"
 echo ""
 info "Comandi utili:"
 info "  sudo systemctl status bibliotrack"
