@@ -1,7 +1,11 @@
+import logging
+import re
 from pydantic_settings import BaseSettings
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pathlib import Path
 from typing import List
+
+logger = logging.getLogger("bibliotrack.config")
 
 BASE_DIR = Path(__file__).parent
 
@@ -18,6 +22,19 @@ class Settings(BaseSettings):
     # Comma-separated allowed CORS origins; "*" = allow all (same-origin Docker deployments)
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
+    # Opzionale: assente, vuota o malformata = Google Books disattivato
+    GOOGLE_BOOKS_API_KEY: SecretStr = SecretStr("")
+
+    @field_validator("GOOGLE_BOOKS_API_KEY")
+    @classmethod
+    def ignore_malformed_google_key(cls, v: SecretStr) -> SecretStr:
+        key = v.get_secret_value().strip()
+        if key and not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):
+            # Fonte facoltativa: una chiave errata non deve impedire l'avvio dell'app
+            logger.warning("GOOGLE_BOOKS_API_KEY has an invalid format: Google Books disabled")
+            return SecretStr("")
+        return SecretStr(key)
+
     @field_validator("SECRET_KEY")
     @classmethod
     def secret_key_must_be_secure(cls, v: str) -> str:
@@ -31,10 +48,15 @@ class Settings(BaseSettings):
         return raw if raw else ["*"]
 
     @property
+    def google_books_enabled(self) -> bool:
+        return bool(self.GOOGLE_BOOKS_API_KEY.get_secret_value())
+
+    @property
     def is_insecure_default_key(self) -> bool:
         return self.SECRET_KEY == _INSECURE_DEFAULT_KEY
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # hide_input_in_errors: un segreto malformato non deve finire nei log di avvio
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "hide_input_in_errors": True}
 
 
 settings = Settings()

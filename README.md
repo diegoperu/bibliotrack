@@ -27,7 +27,7 @@ Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN d
 ## Funzionalità
 
 - 📷 **Scansione ISBN** da fotocamera (Chrome/Android nativo, iOS via QuaggaJS)
-- 🔍 **Lookup automatico** metadati + copertina — cascade a 5 livelli: OPAC SBN → Open Library → Google Books → fallback italiani
+- 🔍 **Lookup automatico** metadati + copertina — OPAC SBN (editori italiani) → Open Library → Google Books (con chiave API opzionale)
 - ✍️ **Inserimento manuale** come alternativa
 - 📚 **Libreria personale** con filtri, raggruppamento e ordinamento
 - 📤 **Gestione prestiti** — presta libri, traccia chi li ha, storico per persona
@@ -49,7 +49,7 @@ Web app per catalogare la tua libreria personale. Mobile-first, scansione ISBN d
 | Auth | JWT (PyJWT, HS256) + bcrypt |
 | Frontend | React 18 + Vite + TailwindCSS 3 |
 | Camera | BarcodeDetector API (Chrome/Android) + QuaggaJS (Firefox/iOS) |
-| Metadata | OPAC SBN (IT) · Open Library · Google Books · IBS.it (fallback IT) |
+| Metadata | OPAC SBN (IT) · Open Library · Google Books (chiave API opzionale) |
 | Server | Nginx + systemd |
 
 ---
@@ -512,7 +512,7 @@ Documentazione interattiva: `http://server/docs`
 | 7 | Deploy & Documentazione | ✅ |
 | 8 | Docker + Unraid | ✅ |
 | — | Audit sicurezza | ✅ |
-| — | ISBN fallback IBS.it (Algolia) + logging cascade | ✅ |
+| — | ISBN fallback IBS.it (Algolia) + logging cascade | rimosso (STEP 19) |
 | — | Fix scanner barcode Android (BarcodeDetector) | ✅ |
 | — | Fix scanner barcode Firefox/iOS (QuaggaJS) | ✅ |
 | 10 | Icone + PWA manifest (favicon, home screen, Unraid) | ✅ |

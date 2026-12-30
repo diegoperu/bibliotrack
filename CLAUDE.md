@@ -28,7 +28,7 @@
 | Auth | JWT (PyJWT, HS256 — python-jose rimosso in STEP 17) + bcrypt (diretto, passlib rimosso) |
 | Frontend | React 18 + Vite + TailwindCSS 3 |
 | Camera/ISBN | BarcodeDetector API + QuaggaJS (fallback iOS) |
-| Metadata ISBN | OPAC SBN via isbnlib-sbn (primario IT) + Open Library API + Google Books API + IBS.it Algolia (fallback IT) |
+| Metadata ISBN | OPAC SBN gateway JSON (primario IT) + Open Library API + Google Books API (solo con `GOOGLE_BOOKS_API_KEY`) |
 | Copertine | Open Library Covers API + scraping fallback |
 | Server | Nginx reverse proxy + systemd |
 | Python deps | `uv` (package manager consigliato) |
@@ -59,7 +59,8 @@ bibliotrack/
 │   │   └── loans.py           ← GET/POST /loans, GET/PUT /loans/*, GET /loans/borrowers/*
 │   ├── services/
 │   │   ├── __init__.py
-│   │   ├── isbn_lookup.py     ← Open Library + fallback
+│   │   ├── isbn_lookup.py     ← cascade fonti + completamento Google
+│   │   ├── sbn_client.py      ← client e parser OPAC SBN
 │   │   ├── cover_download.py
 │   │   ├── auth_service.py
 │   │   └── login_limiter.py   ← rate limiting login/change-password (in memoria)
@@ -923,11 +924,32 @@ Files: `backend/services/auth_service.py`, `backend/requirements.in`, `backend/r
 - Nessun codice applicativo toccato; test non rieseguiti (solo config/doc)
 - Messaggio blocco login (429) in italiano: `frontend/src/pages/Login.jsx` legge `Retry-After` e mostra «Troppi tentativi di accesso falliti. Riprova tra N minuti.» (fallback senza minuti se l'header manca). Backend invariato (detail in inglese, come tutte le API). Build 132 moduli ok; non provato in browser. Richiede rebuild frontend
 
+### ✅ STEP 19 — Fonti ISBN: nuovo client SBN + Google Books con chiave (2026-12-30)
+**Problema:** ISBN italiani presenti nei cataloghi (9788842937883, 9791259678874, 9788830463776) mai trovati.
+
+Diagnosi (riprodotta sulle fonti reali): isbnlib-sbn 0.0.1 → 404 (URL dismesso); Google Books senza chiave → 429 (quota anonima 0/giorno); IBS Algolia → 403 (chiave revocata). Restava solo Open Library. I test, tutti mockati, non potevano accorgersene.
+
+Decisioni (approvate dal lead):
+- SBN via `opac.sbn.it/opacmobilegw` (`search.json` → `full.json`), senza chiave. Endpoint non documentato: può cambiare, ogni campo è trattato come opzionale. Scartata una nuova chiave IBS (fragile)
+- Google Books solo con `GOOGLE_BOOKS_API_KEY` (opzionale): completa trama/copertina dei risultati SBN ed è fonte finale per gli altri libri
+- Rimossi `isbnlib`, `isbnlib-sbn` e il livello IBS → **superato il vincolo «NON rimuovere setuptools» di STEP 16** (serviva solo a isbnlib)
+- 404 (non trovato) distinto da 503 (fonti in errore); log con esito reale per fonte
+- Connessione: timeout 4 s + 1 tentativo in più (SBN perde sporadicamente connessioni)
+
+Sicurezza:
+- `GET /isbn/{isbn}` era pubblico (README lo dava già per autenticato) → ora richiede login, altrimenti chiunque consumerebbe la quota Google
+- Chiave Google solo in header (httpx logga gli URL), senza redirect, `SecretStr`; assente, vuota o malformata → fonte disattivata (solo warning), l'app parte comunque; `hide_input_in_errors` su Settings
+- Lock: dnspython → 2.9.2 (CVE-2026-128089), opentelemetry-api → 1.46.2 (CVE-2026-126360)
+
+Test: 126/126 pass (Python 3.11 dal lock, escluso uvloop); i 3 ISBN verificati sulle fonti reali. **Non verificato:** Google Books con una chiave valida; UI in browser reale.
+
+Files: `backend/services/sbn_client.py` (nuovo), `backend/services/isbn_lookup.py`, `backend/routers/isbn.py`, `backend/config.py`, `backend/requirements*`, `backend/tests/test_isbn.py`, `backend/.env.example`, `frontend/src/components/books/AddBookModal.jsx`, `docker-compose.yml`, `docker/unraid-template.xml`, `DOCKER-UNRAID.md`, `README.md`
+
 ---
 
 ## Sessione Corrente
 
-**Ultimo step completato:** STEP 18 — D12/D13 ✅ (commit locale). Tutte le domande DOMANDE.md D1–D13 risposte. STEP 14–17 in produzione e verificati. Prossimo: MOBILE-2 (con Capacitor 8) o nuove feature
+**Ultimo step completato:** STEP 19 — fonti ISBN ✅ (commit locale, da deployare; chiave Google facoltativa). Precedente: STEP 18 — D12/D13 ✅ (commit locale). Tutte le domande DOMANDE.md D1–D13 risposte. STEP 14–17 in produzione e verificati. Prossimo: MOBILE-2 (con Capacitor 8) o nuove feature
 **Stato:** Selfhosted completo con backup web funzionante (pagina + endpoint, verificati end-to-end). `mobile/` scaffoldato (STEP MOBILE-1), in pausa — MOBILE-2 in coda.
 **Prossimi step previsti:**
 - STEP MOBILE-2: scanner nativo + cascade ISBN lato client — vedi shared/MOBILE-ROADMAP.md
@@ -937,9 +959,8 @@ Files: `backend/services/auth_service.py`, `backend/requirements.in`, `backend/r
 **Note tecniche:**
 - `/auth/register` rimosso — creazione utenti solo via admin panel o entrypoint Docker
 - Refresh token: body JSON (non query param) — breaking change rispetto a versioni precedenti
-- Cascade lookup ISBN (5 livelli): SBN (solo IT) → OpenLibrary /api/books → /search.json → Google Books → IBS.it Algolia
-- IBS.it usa Algolia (SPA React) — chiavi pubbliche `FBVFK8AIGY` / `460ca8aeaa21b30a35784e7125bfca37` index `prd_IBS`
-- Source IBS non esposto nell'UI — errore 404 cita solo "Open Library e Google Books" + ISBN letto
+- Cascade lookup ISBN: SBN (solo IT) → OpenLibrary /api/books → /search.json → Google Books (solo con chiave). IBS e isbnlib rimossi in STEP 19
+- Lookup: 404 = nessuna fonte ha il libro; 503 = almeno una fonte in errore e nessun risultato
 - Scanner BarcodeDetector (Chrome/Android): canvas off-screen + autofocus + throttle 250ms + checksum + 2 confirm
 - Scanner QuaggaJS (Firefox/iOS): autofocus via DOM track + frequency:5 + workers + checksum + 2 confirm
 - QuaggaJS necessario per iOS (no BarcodeDetector nativo su Safari < 17)

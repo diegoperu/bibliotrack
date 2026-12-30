@@ -146,4 +146,13 @@
     Display="always"
     Required="false"
     Mask="false">127.0.0.1</Config>
+  <Config
+    Name="GOOGLE_BOOKS_API_KEY"
+    Target="GOOGLE_BOOKS_API_KEY"
+    Default=""
+    Description="Opzionale: chiave API Google Books per trame, copertine e libri stranieri. Vuota = fonte disattivata."
+    Type="Variable"
+    Display="always"
+    Required="false"
+    Mask="true"></Config>
 </Container>

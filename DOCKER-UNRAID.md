@@ -200,6 +200,15 @@ Se usi NPM (raccomandato per HTTPS):
      ```
    - Metti solo l'IP del proxy. Ogni IP elencato può dichiarare un IP client arbitrario via `X-Forwarded-For`: un client non fidato in lista può aggirare il limite.
 
+### Chiave Google Books (opzionale)
+
+Senza chiave Google assegna quota zero, quindi la fonte resta disattivata: i libri italiani arrivano da SBN, ma senza trama e spesso senza copertina.
+
+1. Su [console.cloud.google.com](https://console.cloud.google.com) crea un progetto e abilita **Books API**
+2. **API e servizi → Credenziali → Crea credenziali → Chiave API**
+3. Nelle restrizioni della chiave seleziona solo **Books API**
+4. Imposta la variabile `GOOGLE_BOOKS_API_KEY` nel container e riavvialo
+
 ### Accesso solo LAN (senza dominio)
 
 Accedi tramite: `http://IP-UNRAID:8080`

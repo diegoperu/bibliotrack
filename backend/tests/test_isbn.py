@@ -1,6 +1,8 @@
 import pytest
 from unittest.mock import patch, MagicMock
 import httpx
+from pydantic import SecretStr
+from config import Settings, settings
 
 # --- helpers ---
 
@@ -44,14 +46,30 @@ GOOGLE_DATA = {
     }]
 }
 
-SBN_DATA = {
-    "ISBN-13":  "9788845292682",
-    "Title":    "Il nome della rosa",
-    "Authors":  ["Eco, Umberto"],
-    "Publisher": "Bompiani",
-    "Year":     "1980",
-    "Language": "it",
+# Risposte reali del gateway SBN (2026-12-30), ridotte ai campi usati
+SBN_BRIEF = {
+    "numFound": 1,
+    "briefRecords": [{
+        "codiceIdentificativo": "IT\\ICCU\\UBO\\4988372",
+        "isbn": "9791259678874",
+        "autorePrincipale": "Fitzek, Sebastian",
+        "titolo": "Il pacco / Sebastian Fitzek ; traduzione di Sveva Lizza",
+        "pubblicazione": "Roma : Fazi, 2026",
+    }],
 }
+SBN_FULL = {
+    "codiceIdentificativo": "IT\\ICCU\\UBO\\4988372",
+    "autorePrincipale": "Fitzek, Sebastian",
+    "classificazioneDewey": "833.92 (23.) NARRATIVA TEDESCA, 1990-",
+    "titolo": "\x88Il \x89pacco / Sebastian Fitzek ; traduzione di Sveva Lizza",
+    "descrizioneFisica": "322 p. ; 22 cm",
+    "pubblicazione": "Roma : Fazi, 2026",
+    "nomi": ["[Autore]  Fitzek, Sebastian", "[Traduttore]  Lizza, Sveva"],
+    "linguaPubblicazione": "ITALIANO",
+}
+SBN_ISBN = "9791259678874"
+SBN_EMPTY = {"numFound": 0, "briefRecords": []}
+GOOGLE_KEY = "test-key-0123456789abcdef"
 
 
 class _MockResp:
@@ -71,6 +89,7 @@ class _MockResp:
 class _MockClient:
     def __init__(self, url_map):
         self._map = url_map
+        self.calls = []
 
     async def __aenter__(self):
         return self
@@ -79,71 +98,217 @@ class _MockClient:
         pass
 
     async def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
         for fragment, resp in self._map.items():
             if fragment in url:
+                if isinstance(resp, Exception):
+                    raise resp
                 return resp
         return _MockResp(status_code=404)
+
+
+    def called(self, fragment):
+        return [kw for url, kw in self.calls if fragment in url]
+
+
+@pytest.fixture(autouse=True)
+def _no_google_key(monkeypatch):
+    """I test non devono dipendere da una chiave presente nel .env locale."""
+    monkeypatch.setattr(settings, "GOOGLE_BOOKS_API_KEY", SecretStr(""))
+
+
+@pytest.fixture
+def google_key(monkeypatch, _no_google_key):
+    monkeypatch.setattr(settings, "GOOGLE_BOOKS_API_KEY", SecretStr(GOOGLE_KEY))
+
+
+async def _lookup(isbn, url_map):
+    from services.isbn_lookup import lookup_isbn
+    mock = _MockClient(url_map)
+    with patch("httpx.AsyncClient", return_value=mock):
+        return await lookup_isbn(isbn), mock
 
 
 # --- SBN tests ---
 
 async def test_lookup_sbn_primary():
-    """SBN returns data → used as primary source for Italian ISBN."""
-    from services.isbn_lookup import lookup_isbn
-
-    with patch("services.isbn_lookup._SBN_AVAILABLE", True):
-        with patch("services.isbn_lookup.isbnlib_meta", return_value=SBN_DATA):
-            result = await lookup_isbn("9788845292682")
-
-    assert result is not None
-    assert result["title"] == "Il nome della rosa"
-    assert result["author"] == "Eco, Umberto"
-    assert result["language"] == "ita"
-    assert result["year"] == 1980
-    assert result["source"] == "sbn"
-    assert result["isbn"] == "9788845292682"
+    result, _ = await _lookup(SBN_ISBN, {
+        "search.json": _MockResp(SBN_BRIEF),
+        "full.json": _MockResp(SBN_FULL),
+    })
+    assert result == {
+        "title": "Il pacco", "author": "Fitzek, Sebastian", "authors": ["Fitzek, Sebastian"],
+        "publisher": "Fazi", "year": 2026, "language": "ita", "description": None,
+        "pages": 322, "cover_url": None, "genre": "Narrativa tedesca",
+        "isbn": SBN_ISBN, "source": "sbn",
+    }
 
 
-async def test_lookup_sbn_fallback_to_openlibrary():
-    """SBN raises → falls through to Open Library."""
-    from services.isbn_lookup import lookup_isbn
-
-    mock = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    with patch("services.isbn_lookup._SBN_AVAILABLE", True):
-        with patch("services.isbn_lookup.isbnlib_meta", side_effect=Exception("SBN unavailable")):
-            with patch("httpx.AsyncClient", return_value=mock):
-                result = await lookup_isbn("9788845268038")
-
-    assert result["source"] == "openlibrary"
-    assert result["title"] == "Il nome della rosa"
+async def test_lookup_sbn_record_id_sent_without_backslashes():
+    _, mock = await _lookup(SBN_ISBN, {"search.json": _MockResp(SBN_BRIEF), "full.json": _MockResp(SBN_FULL)})
+    assert mock.called("full.json")[0]["params"] == {"bid": "ITICCUUBO4988372"}
 
 
-async def test_lookup_sbn_empty_response_falls_through():
-    """SBN returns empty dict → falls through to Open Library."""
-    from services.isbn_lookup import lookup_isbn
+async def test_lookup_sbn_full_record_unavailable_uses_brief():
+    result, _ = await _lookup(SBN_ISBN, {
+        "search.json": _MockResp(SBN_BRIEF),
+        "full.json": _MockResp(status_code=500),
+    })
+    assert result["title"] == "Il pacco"
+    assert result["publisher"] == "Fazi"
+    assert result["pages"] is None
 
-    mock = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    with patch("services.isbn_lookup._SBN_AVAILABLE", True):
-        with patch("services.isbn_lookup.isbnlib_meta", return_value={}):
-            with patch("httpx.AsyncClient", return_value=mock):
-                result = await lookup_isbn("9788845268038")
 
+async def test_lookup_sbn_prefers_record_with_author():
+    poor = {"titolo": "Il pacco;  / * Fitzek", "autorePrincipale": None, "codiceIdentificativo": "X"}
+    result, _ = await _lookup(SBN_ISBN, {
+        "search.json": _MockResp({"briefRecords": [poor, SBN_BRIEF["briefRecords"][0]]}),
+    })
+    assert result["author"] == "Fitzek, Sebastian"
+
+
+@pytest.mark.parametrize("sbn", [
+    _MockResp(status_code=404),
+    _MockResp(SBN_EMPTY),
+    _MockResp({"briefRecords": "garbage"}),
+    _MockResp([1, 2]),
+    httpx.ConnectTimeout("timeout"),
+])
+async def test_lookup_sbn_failure_falls_through_to_openlibrary(sbn):
+    result, _ = await _lookup("9788845268038", {
+        "opac.sbn.it": sbn,
+        "openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA),
+    })
     assert result["source"] == "openlibrary"
 
 
 async def test_lookup_sbn_skipped_for_non_italian():
-    """SBN not tried for non-Italian ISBN."""
-    from services.isbn_lookup import lookup_isbn
-
-    mock = _MockClient({"openlibrary.org/api/books": _MockResp({}),"openlibrary.org/search.json": _MockResp(SEARCH_DATA)})
-    sbn_mock = MagicMock()
-    with patch("services.isbn_lookup._SBN_AVAILABLE", True):
-        with patch("services.isbn_lookup.isbnlib_meta", sbn_mock):
-            with patch("httpx.AsyncClient", return_value=mock):
-                result = await lookup_isbn("9780441172719")  # non-Italian
-
-    sbn_mock.assert_not_called()
+    result, mock = await _lookup("9780441172719", {
+        "openlibrary.org/api/books": _MockResp({}),
+        "openlibrary.org/search.json": _MockResp(SEARCH_DATA),
+    })
+    assert not mock.called("opac.sbn.it")
     assert result["source"] == "openlibrary_search"
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("[Milano] : Nord, ©2026", ("Nord", 2026)),
+    ("Milano : Bompiani, [2014]", ("Bompiani", 2014)),
+    ("Bari : Laterza, c1998", ("Laterza", 1998)),
+    ("Torino;  :  Giulio Einaudi Editore; ,  1977", ("Giulio Einaudi Editore", 1977)),
+    ("Milano : Mondadori", ("Mondadori", None)),
+    ("", (None, None)),
+])
+def test_sbn_publication_parsing(raw, expected):
+    from services.sbn_client import _split_publication
+    assert _split_publication(raw) == expected
+
+
+def test_sbn_parser_edge_cases():
+    from services.sbn_client import parse_sbn_record
+    record = {
+        "titolo": "Medusa : romanzo / di Lars Kepler ; traduzione",
+        "autorePrincipale": "Kepler, Lars <1966- >",
+        "nomi": ["[Autore]  Kepler, Lars", "[Autore]  Rossi, Anna", None, 3],
+        "classificazioneDewey": "839.738 (23.) NARRATIVA SVEDESE. 2000-",
+        "descrizioneFisica": "XII, 565 p., [48] c. di tav. ; 23 cm",
+    }
+    parsed = parse_sbn_record(record, "x")
+    assert parsed["title"] == "Medusa: romanzo"
+    assert parsed["authors"] == ["Kepler, Lars", "Rossi, Anna"]
+    assert parsed["genre"] == "Narrativa svedese"
+    assert parsed["pages"] == 565
+    assert parse_sbn_record({"titolo": None}, "x") is None
+
+
+# --- copertina e completamento da Google ---
+
+SBN_OK = {"search.json": _MockResp(SBN_BRIEF), "full.json": _MockResp(SBN_FULL)}
+
+
+def _google_volume(isbn=SBN_ISBN):
+    return _MockResp({"items": [{"volumeInfo": {
+        "title": "Il pacco", "description": "Trama", "language": "it", "pageCount": 999,
+        "industryIdentifiers": [{"type": "ISBN_13", "identifier": isbn}],
+        "imageLinks": {"thumbnail": "http://books.google.com/c.jpg"},
+    }}]})
+
+
+async def test_sbn_uses_existing_openlibrary_cover():
+    result, _ = await _lookup(SBN_ISBN, {**SBN_OK, "covers.openlibrary.org": _MockResp()})
+    assert result["cover_url"] == f"https://covers.openlibrary.org/b/isbn/{SBN_ISBN}-L.jpg"
+
+
+async def test_sbn_result_completed_by_google(google_key):
+    result, _ = await _lookup(SBN_ISBN, {**SBN_OK, "googleapis.com": _google_volume()})
+    assert result["source"] == "sbn"
+    assert result["description"] == "Trama"
+    assert result["cover_url"] == "https://books.google.com/c.jpg"  # https: richiesto dalla CSP
+    assert result["pages"] == 322  # il dato SBN non viene sovrascritto
+
+
+async def test_google_volume_with_other_isbn_ignored(google_key):
+    result, _ = await _lookup(SBN_ISBN, {**SBN_OK, "googleapis.com": _google_volume("9788800000000")})
+    assert result["description"] is None
+
+
+async def test_google_failure_does_not_break_sbn_result(google_key):
+    result, _ = await _lookup(SBN_ISBN, {**SBN_OK, "googleapis.com": _MockResp(status_code=429)})
+    assert result["title"] == "Il pacco"
+
+
+async def test_google_not_called_without_key():
+    _, mock = await _lookup(SBN_ISBN, SBN_OK)
+    assert not mock.called("googleapis.com")
+
+
+async def test_google_key_sent_only_in_header(google_key):
+    _, mock = await _lookup(SBN_ISBN, {**SBN_OK, "googleapis.com": _google_volume()})
+    (call,) = mock.called("googleapis.com")
+    assert call["headers"] == {"X-Goog-Api-Key": GOOGLE_KEY}
+    assert GOOGLE_KEY not in str(call["params"])
+    assert call["follow_redirects"] is False
+
+
+def test_google_key_is_optional(monkeypatch):
+    monkeypatch.delenv("GOOGLE_BOOKS_API_KEY", raising=False)
+    assert Settings(_env_file=None).google_books_enabled is False
+
+
+@pytest.mark.parametrize("key, enabled", [
+    ("", False), ("  ", False), ("none", False), ("bad key\nX-Evil: 1", False), (GOOGLE_KEY, True),
+])
+def test_google_key_malformed_is_ignored(key, enabled, caplog):
+    assert Settings(GOOGLE_BOOKS_API_KEY=key).google_books_enabled is enabled
+    assert "X-Evil" not in caplog.text
+
+
+async def test_not_found_without_google_key_is_a_plain_miss():
+    result, mock = await _lookup(SBN_ISBN, {"opac.sbn.it": _MockResp(SBN_EMPTY), **OL_EMPTY})
+    assert result is None  # 404, non 503: la chiave assente non è un errore
+    assert not mock.called("googleapis.com")
+
+
+# --- fonti in errore vs libro non trovato ---
+
+OL_EMPTY = {
+    "openlibrary.org/api/books": _MockResp({}),
+    "openlibrary.org/search.json": _MockResp({"docs": []}),
+}
+
+
+@pytest.mark.parametrize("status_code", [403, 404, 429, 500])
+async def test_source_error_without_result_raises(status_code):
+    from services.isbn_lookup import SourcesUnavailableError
+    with pytest.raises(SourcesUnavailableError):
+        await _lookup(SBN_ISBN, {"opac.sbn.it": _MockResp(status_code=status_code), **OL_EMPTY})
+
+
+async def test_all_sources_miss_returns_none(google_key):
+    result, _ = await _lookup(SBN_ISBN, {
+        "opac.sbn.it": _MockResp(SBN_EMPTY), **OL_EMPTY, "googleapis.com": _MockResp({"totalItems": 0}),
+    })
+    assert result is None
 
 
 # --- existing lookup tests (Italian ISBNs need SBN mocked to fail) ---
@@ -152,9 +317,8 @@ async def test_lookup_openlibrary_primary():
     from services.isbn_lookup import lookup_isbn
 
     mock = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    with patch("services.isbn_lookup.isbnlib_meta", side_effect=Exception("SBN mock")):
-        with patch("httpx.AsyncClient", return_value=mock):
-            result = await lookup_isbn("9788845268038")
+    with patch("httpx.AsyncClient", return_value=mock):
+        result = await lookup_isbn("9788845268038")
 
     assert result["title"] == "Il nome della rosa"
     assert result["author"] == "Umberto Eco"
@@ -181,7 +345,7 @@ async def test_lookup_openlibrary_search_fallback():
     assert result["year"] == 1965
 
 
-async def test_lookup_google_books_fallback():
+async def test_lookup_google_books_fallback(google_key):
     from services.isbn_lookup import lookup_isbn
 
     mock = _MockClient({
@@ -216,9 +380,8 @@ async def test_lookup_isbn_normalization():
     from services.isbn_lookup import lookup_isbn
 
     mock = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    with patch("services.isbn_lookup.isbnlib_meta", side_effect=Exception("SBN mock")):
-        with patch("httpx.AsyncClient", return_value=mock):
-            result = await lookup_isbn("978-88-45-268038")
+    with patch("httpx.AsyncClient", return_value=mock):
+        result = await lookup_isbn("978-88-45-268038")
 
     assert result["isbn"] == "9788845268038"
 
@@ -296,28 +459,27 @@ def auth_headers(client):
 
 def test_get_isbn_metadata_endpoint(client, auth_headers):
     mock = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
-    with patch("services.isbn_lookup.isbnlib_meta", side_effect=Exception("SBN mock")):
-        with patch("httpx.AsyncClient", return_value=mock):
-            resp = client.get("/isbn/9788845268038")
+    with patch("httpx.AsyncClient", return_value=mock):
+        resp = client.get("/isbn/9788845268038", headers=auth_headers)
     assert resp.status_code == 200
     data = resp.json()
     assert data["title"] == "Il nome della rosa"
     assert data["isbn"] == "9788845268038"
 
 
-def test_get_isbn_invalid_format(client):
-    resp = client.get("/isbn/123")
+def test_get_isbn_invalid_format(client, auth_headers):
+    resp = client.get("/isbn/123", headers=auth_headers)
     assert resp.status_code == 400
 
 
-def test_get_isbn_not_found(client):
+def test_get_isbn_not_found(client, auth_headers):
     mock = _MockClient({
         "openlibrary.org/api/books": _MockResp({}),
         "openlibrary.org/search.json": _MockResp({"docs": []}),
         "googleapis.com": _MockResp({"items": []}),
     })
     with patch("httpx.AsyncClient", return_value=mock):
-        resp = client.get("/isbn/9999999999999")
+        resp = client.get("/isbn/9999999999999", headers=auth_headers)
     assert resp.status_code == 404
 
 
@@ -325,9 +487,8 @@ def test_import_isbn_endpoint(client, auth_headers):
     ol_mock    = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
     cover_mock = _MockClient({"covers.openlibrary.org": _MockResp(content=b"x" * 2000)})
 
-    with patch("services.isbn_lookup.isbnlib_meta", side_effect=Exception("SBN mock")):
-        with patch("httpx.AsyncClient", side_effect=[ol_mock, cover_mock]):
-            resp = client.post("/isbn/9788845268038/import", headers=auth_headers)
+    with patch("httpx.AsyncClient", side_effect=[ol_mock, cover_mock]):
+        resp = client.post("/isbn/9788845268038/import", headers=auth_headers)
 
     assert resp.status_code == 201
     data = resp.json()
@@ -340,13 +501,12 @@ def test_import_isbn_with_options(client, auth_headers):
     ol_mock    = _MockClient({"openlibrary.org/api/books": _MockResp(OPEN_LIBRARY_DATA)})
     cover_mock = _MockClient({"covers.openlibrary.org": _MockResp(content=b"x" * 2000)})
 
-    with patch("services.isbn_lookup.isbnlib_meta", side_effect=Exception("SBN mock")):
-        with patch("httpx.AsyncClient", side_effect=[ol_mock, cover_mock]):
-            resp = client.post(
-                "/isbn/9788845268038/import",
-                json={"status": "read", "rating": 5, "notes": "Capolavoro"},
-                headers=auth_headers,
-            )
+    with patch("httpx.AsyncClient", side_effect=[ol_mock, cover_mock]):
+        resp = client.post(
+            "/isbn/9788845268038/import",
+            json={"status": "read", "rating": 5, "notes": "Capolavoro"},
+            headers=auth_headers,
+        )
 
     assert resp.status_code == 201
     data = resp.json()
@@ -358,3 +518,17 @@ def test_import_isbn_with_options(client, auth_headers):
 def test_import_isbn_requires_auth(client):
     resp = client.post("/isbn/9788845268038/import")
     assert resp.status_code == 401
+
+
+def test_get_isbn_metadata_requires_auth(client):
+    # Pubblico, permetterebbe a chiunque di consumare la quota della chiave Google
+    assert client.get("/isbn/9788845268038").status_code == 401
+
+
+def test_isbn_endpoints_return_503_when_sources_fail(client, auth_headers):
+    mock = _MockClient({"opac.sbn.it": _MockResp(status_code=500), **OL_EMPTY})
+    with patch("httpx.AsyncClient", return_value=mock):
+        lookup = client.get(f"/isbn/{SBN_ISBN}", headers=auth_headers)
+        imported = client.post(f"/isbn/{SBN_ISBN}/import", headers=auth_headers)
+    assert lookup.status_code == imported.status_code == 503
+    assert "Riprova" in lookup.json()["detail"]

@@ -7,7 +7,7 @@ from database import get_db
 from models.book import Book, BookStatus
 from models.user import User
 from schemas.book import BookResponse
-from services.isbn_lookup import lookup_isbn, normalize_isbn, is_valid_isbn
+from services.isbn_lookup import SourcesUnavailableError, lookup_isbn, normalize_isbn, is_valid_isbn
 from services.cover_download import download_cover
 from middleware.auth import get_current_user
 from config import settings
@@ -15,6 +15,24 @@ from config import settings
 logger = logging.getLogger("bibliotrack.isbn")
 
 router = APIRouter(prefix="/isbn", tags=["isbn"])
+
+
+async def _lookup_or_http_error(isbn: str) -> dict:
+    """Metadati del libro, oppure 404 (non trovato) / 503 (fonti in errore)."""
+    try:
+        data = await lookup_isbn(isbn)
+    except SourcesUnavailableError:
+        raise HTTPException(
+            status_code=503,
+            detail="Alcuni cataloghi non sono raggiungibili e il libro non è stato trovato negli altri. "
+                   "Riprova più tardi oppure inseriscilo manualmente.",
+        )
+    if not data:
+        raise HTTPException(
+            status_code=404,
+            detail="ISBN non trovato nei cataloghi disponibili. Prova inserimento manuale.",
+        )
+    return data
 
 
 class ImportOptions(BaseModel):
@@ -25,18 +43,12 @@ class ImportOptions(BaseModel):
 
 
 @router.get("/{isbn}")
-async def get_isbn_metadata(isbn: str):
+async def get_isbn_metadata(isbn: str, _: User = Depends(get_current_user)):
     isbn = normalize_isbn(isbn)
     if not is_valid_isbn(isbn):
         logger.warning("isbn_request invalid isbn=%s", isbn)
         raise HTTPException(status_code=400, detail="Invalid ISBN format (must be 10 or 13 digits)")
-    data = await lookup_isbn(isbn)
-    if not data:
-        logger.error("isbn_request not_found isbn=%s — returned 404 to client", isbn)
-        raise HTTPException(
-            status_code=404,
-            detail="ISBN non trovato in Open Library né in Google Books. Prova inserimento manuale.",
-        )
+    data = await _lookup_or_http_error(isbn)
     logger.info("isbn_request found isbn=%s source=%s title=%r", isbn, data.get("source"), data.get("title"))
     return data
 
@@ -52,9 +64,7 @@ async def import_isbn(
     if not is_valid_isbn(isbn):
         raise HTTPException(status_code=400, detail="Invalid ISBN format (must be 10 or 13 digits)")
 
-    data = await lookup_isbn(isbn)
-    if not data:
-        raise HTTPException(status_code=404, detail="ISBN not found in any source")
+    data = await _lookup_or_http_error(isbn)
 
     cover_path = await download_cover(isbn, settings.COVERS_DIR, fallback_url=data.get("cover_url"))
 
